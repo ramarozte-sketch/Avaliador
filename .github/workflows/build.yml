@@ -5,45 +5,65 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [ NotaFalada, HotelPatinhas ]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extrair o projeto do zip
+      - name: Extrair ${{ matrix.app }}.zip
         run: |
-          if ! find . -name settings.gradle -not -path './.git/*' | grep -q .; then
-            Z=$(ls *.zip | head -n1)
-            echo "A extrair $Z"
-            unzip -q -o "$Z"
+          if [ ! -f "${{ matrix.app }}.zip" ]; then
+            echo "Não há ${{ matrix.app }}.zip no repositório; nada a compilar."
+            echo "SKIP=1" >> "$GITHUB_ENV"
+            exit 0
           fi
+          mkdir -p work && unzip -q -o "${{ matrix.app }}.zip" -d work
 
       - uses: actions/setup-java@v4
+        if: env.SKIP != '1'
         with:
           distribution: temurin
           java-version: '17'
 
       - uses: android-actions/setup-android@v3
+        if: env.SKIP != '1'
         with:
           packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
 
       - uses: gradle/actions/setup-gradle@v4
+        if: env.SKIP != '1'
         with:
           gradle-version: '8.9'
 
       - name: Compilar
+        if: env.SKIP != '1'
         run: |
-          F=$(find . -name settings.gradle -not -path './.git/*' | head -n1)
-          if [ -z "$F" ]; then
-            echo "Não encontrei settings.gradle."
-            ls -R | head -50
-            exit 1
-          fi
+          F=$(find work -name settings.gradle | head -n1)
           cd "$(dirname "$F")"
           gradle assembleDebug --no-daemon --stacktrace
+          APK=$(find "$PWD" -path '*outputs/apk/debug/*.apk' | head -n1)
+          cp "$APK" "$GITHUB_WORKSPACE/${{ matrix.app }}-${{ github.run_number }}.apk"
 
       - uses: actions/upload-artifact@v4
+        if: env.SKIP != '1'
         with:
-          name: NotaFalada-apk
-          path: '**/app/build/outputs/apk/debug/*.apk'
+          name: ${{ matrix.app }}-apk
+          path: ${{ matrix.app }}-${{ github.run_number }}.apk
+
+      # Só a Nota Falada publica versões: é daqui que a app se atualiza sozinha.
+      - name: Publicar a versão da Nota Falada
+        if: env.SKIP != '1' && matrix.app == 'NotaFalada'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Nota Falada ${{ github.run_number }}
+          files: NotaFalada-${{ github.run_number }}.apk
+          make_latest: true
